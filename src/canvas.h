@@ -65,6 +65,7 @@ public:
 
     void CopySelection();
     void PasteFromBuffer();
+    bool CutSelection();   // Ctrl+X：框选区域或浮动图层 → 复制 + 原位清空
     void ApplyMosaicToSelection();
     void DeleteSelection();
     void Undo();
@@ -99,7 +100,7 @@ private:
     bool IsEditMode() const;
     int Margin() const { return 16; }
 
-    enum class DragMode { None, Draw, Move, Resize, Rubber };
+    enum class DragMode { None, Draw, Move, Resize, Rubber, RegionResize };
     enum class HandleId {
         None = -1,
         NW = 0, N = 1, NE = 2, E = 3, SE = 4, S = 5, SW = 6, W = 7
@@ -119,6 +120,7 @@ private:
     bool pickingColor_ = false;
 
     DragMode dragMode_ = DragMode::None;
+    bool ctrlDown_ = false;   // 按下左键时 Ctrl 是否按住（Ctrl+拖动 = 复制选区）
     float startIx_ = 0, startIy_ = 0;
     float lastIx_ = 0, lastIy_ = 0;
     float moveOriginX_ = 0, moveOriginY_ = 0;
@@ -127,13 +129,27 @@ private:
     RectF resizeStartBounds_{};
     float resizeStartFontSize_ = 0; // 文字拖角点缩放：起点字号
     HandleId activeHandle_ = HandleId::None;
+    // 框选区域拖手柄时的起始边界（图像像素 l,t,r,b）
+    RectF regionStart_{};
 
     void OpenTextEditor(int hitIndex);
     // 查看模式「定版」：进行中的编辑自动成型，浮动图片图层烙进底图（走撤销栈，可回退）。
     // 返回 true 表示有编辑被定版
     bool FinalizeForView();
-    // 框选区内空白处按下：抠起选区画面（原位置烙白），内容变为可拖动图片图层
-    bool BeginRegionContentMove(int rx, int ry, int rw, int rh, float ix, float iy);
+    // 框选区内空白处按下：抠起选区画面（原位置烙白），内容变为可拖动图片图层。
+    // copyOnly = true 时源位置保持不动（Ctrl+拖动 = 复制一份出来）
+    bool BeginRegionContentMove(int rx, int ry, int rw, int rh, float ix, float iy,
+                                bool copyOnly = false);
+
+    // ---- 框选区域（尚未变成浮动图层时）的 8 个手柄 ----
+    // 命中测试用客户区坐标（手柄要做成固定屏幕大小，不能随缩放变）
+    HandleId HitRegionHandle(int cx, int cy) const;
+    // 拖动某个手柄改选区大小（坐标是图像像素）
+    void ResizeRegion(HandleId h, float ix, float iy);
+    // 框选区域是否包含该图像坐标点
+    bool InRegion(float ix, float iy) const;
+    // 拖动/缩放时跟在鼠标旁边的「宽 × 高」提示（客户区坐标）
+    void DrawSizeTip(Gdiplus::Graphics& g, int clientX, int clientY, int w, int h);
 
     // double buffering
     void* bits_ = nullptr;

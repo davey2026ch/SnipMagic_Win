@@ -181,11 +181,12 @@ LRESULT Canvas::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                            [this](int bar, int pos) { OnCustomScroll(bar, pos); })) {
             return 0;
         }
+        // Ctrl 状态在按下这一刻记下来：Ctrl+拖动 = 复制选区（原位置保留）
+        ctrlDown_ = (wParam & MK_CONTROL) != 0 || util::IsCtrlDown();
         OnMouseDown(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), false);
         return 0;
     }
-    case WM_RBUTTONDOWN:
-        if (IsGifDoc()) {
+    case WM_RBUTTONDOWN:        if (IsGifDoc()) {
             SetFocus(hwnd);
             GifRightClick(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             return 0;
@@ -325,6 +326,21 @@ LRESULT Canvas::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         float ix = 0, iy = 0;
         if (doc_) ClientToImage(pt.x, pt.y, ix, iy);
 
+        // 框选手柄优先：光标压在手柄上就要变成「可拉伸」的形状
+        if (tool_ == Tool::Select && !IsGifDoc()) {
+            switch (HitRegionHandle(pt.x, pt.y)) {
+            case HandleId::NW: case HandleId::SE:
+                SetCursor(LoadCursor(nullptr, IDC_SIZENWSE)); return TRUE;
+            case HandleId::NE: case HandleId::SW:
+                SetCursor(LoadCursor(nullptr, IDC_SIZENESW)); return TRUE;
+            case HandleId::N: case HandleId::S:
+                SetCursor(LoadCursor(nullptr, IDC_SIZENS)); return TRUE;
+            case HandleId::E: case HandleId::W:
+                SetCursor(LoadCursor(nullptr, IDC_SIZEWE)); return TRUE;
+            default: break;
+            }
+        }
+
         Annotation* sel = doc_ ? doc_->GetSelected() : nullptr;
         if (sel) {
             auto h = HitHandleOnAnn(sel, ix, iy);
@@ -375,6 +391,12 @@ LRESULT Canvas::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     }
                 }
             }
+        }
+
+        // 选区内部：四向箭头，提示「按住可拖动/复制这块区域」
+        if (tool_ == Tool::Select && !IsGifDoc() && InRegion(ix, iy)) {
+            SetCursor(LoadCursor(nullptr, IDC_SIZEALL));
+            return TRUE;
         }
 
         SetCursor(LoadCursor(nullptr, IDC_ARROW));
@@ -538,7 +560,8 @@ bool Canvas::IsEditMode() const {
     return tool_ != Tool::View && doc_ != nullptr;
 }
 
-// 框选虚线框 + 四角刻度；坐标是图像像素，调用方已把变换设成「图像 → 屏幕」
+// 框选虚线框 + 8 个黑色方块手柄；坐标是图像像素，调用方已把变换设成「图像 → 屏幕」。
+// 手柄按屏幕像素固定大小（除以缩放），缩放后依然好点。
 void Canvas::DrawRegionOverlay(Graphics& g, float z) const {
     if (!doc_ || tool_ == Tool::View) return;
     if (dragMode_ != DragMode::Rubber && !doc_->hasRegion) return;
@@ -555,19 +578,34 @@ void Canvas::DrawRegionOverlay(Graphics& g, float z) const {
     }
     if (r - l < 0.5f && b - t < 0.5f) return;
     RectF region(l, t, r - l, b - t);
-    Pen pen(Color(220, 0, 120, 215), 1.5f / safeZ);
+    Pen pen(Color(255, 0, 120, 215), 1.0f / safeZ);
     pen.SetDashStyle(DashStyleDash);
     g.DrawRectangle(&pen, region);
-    const float tick = 6.0f / safeZ;
-    Pen tickPen(Color(255, 0, 120, 215), 2.0f / safeZ);
-    g.DrawLine(&tickPen, l, t, l + tick, t);
-    g.DrawLine(&tickPen, l, t, l, t + tick);
-    g.DrawLine(&tickPen, r, t, r - tick, t);
-    g.DrawLine(&tickPen, r, t, r, t + tick);
-    g.DrawLine(&tickPen, l, b, l + tick, b);
-    g.DrawLine(&tickPen, l, b, l, b - tick);
-    g.DrawLine(&tickPen, r, b, r - tick, b);
-    g.DrawLine(&tickPen, r, b, r, b - tick);
+    // 拉框过程中不画手柄（松手后选区才定下来）；动图页签不提供选区手柄，
+    // 那里的拖动是用来平移预览画面的；只有「选择」工具才显示手柄，
+    // 换到画笔/图形工具时不留没有用的控制点
+    if (dragMode_ == DragMode::Rubber || IsGifDoc() || tool_ != Tool::Select) return;
+
+    // 8 个手柄：四角 + 四边中点（与 HandleId 同序 NW N NE E SE S SW W）
+    const float hs = 7.0f / safeZ;      // 屏幕上固定 7px
+    const float ow = 1.0f / safeZ;
+    PointF pts[8] = {
+        {l, t},
+        {l + (r - l) / 2, t},
+        {r, t},
+        {r, t + (b - t) / 2},
+        {r, b},
+        {l + (r - l) / 2, b},
+        {l, b},
+        {l, t + (b - t) / 2}
+    };
+    SolidBrush fill(Color(255, 20, 20, 20));
+    Pen edge(Color(255, 255, 255, 255), ow);
+    for (auto& p : pts) {
+        RectF hr(p.X - hs / 2, p.Y - hs / 2, hs, hs);
+        g.FillRectangle(&fill, hr);
+        g.DrawRectangle(&edge, hr);
+    }
 }
 
 void Canvas::OnPaint() {
@@ -654,6 +692,25 @@ void Canvas::OnPaint() {
             SolidBrush fg(Color(255, 255, 255, 255));
             g.FillRectangle(&bg, tx, ty, 80, 22);
             g.DrawString(tip, -1, &font, PointF(static_cast<REAL>(tx + 6), static_cast<REAL>(ty + 2)), &fg);
+        }
+    }
+
+    // 拖手柄改大小：光标旁跟一个「宽 × 高」，方便精确控制（选区 / 浮动图层都适用）
+    if (dragMode_ == DragMode::RegionResize && doc_ && doc_->hasRegion) {
+        int cx = 0, cy = 0;
+        ImageToClient(lastIx_, lastIy_, cx, cy);
+        DrawSizeTip(g, cx, cy,
+                    static_cast<int>(doc_->regionR - doc_->regionL),
+                    static_cast<int>(doc_->regionB - doc_->regionT));
+    } else if (dragMode_ == DragMode::Resize && doc_) {
+        Annotation* sel = doc_->GetSelected();
+        if (sel) {
+            RectF b;
+            sel->GetBounds(b);
+            int cx = 0, cy = 0;
+            ImageToClient(lastIx_, lastIy_, cx, cy);
+            DrawSizeTip(g, cx, cy, static_cast<int>(std::floor(b.Width + 0.5f)),
+                        static_cast<int>(std::floor(b.Height + 0.5f)));
         }
     }
 
@@ -785,6 +842,22 @@ void Canvas::OnMouseDown(int x, int y, bool right) {
 
     if (tool_ == Tool::View) return;
 
+    // 选择工具：先看是不是抓住了选区手柄 —— 拖手柄只调整选区大小，
+    // 不会把选区变成浮动图层
+    if (tool_ == Tool::Select && doc_->hasRegion && !doc_->IsGif()) {
+        auto rh = HitRegionHandle(x, y);
+        if (rh != HandleId::None) {
+            doc_->ClearSelection();
+            dragMode_ = DragMode::RegionResize;
+            activeHandle_ = rh;
+            regionStart_ = RectF(doc_->regionL, doc_->regionT,
+                                 doc_->regionR - doc_->regionL,
+                                 doc_->regionB - doc_->regionT);
+            Refresh();
+            return;
+        }
+    }
+
     if (tool_ == Tool::Select || tool_ == Tool::Text) {
         auto beginResize = [&](Annotation* ann, int idx) {
             auto h = HitHandleOnAnn(ann, ix, iy);
@@ -848,7 +921,8 @@ void Canvas::OnMouseDown(int x, int y, bool right) {
         }
 
         // 框选区内空白处按下：把选区画面“抠起”——原位置直接烙白进底图，
-        // 抠出的内容变成可拖动的图片图层（移花接木同款交互）
+        // 抠出的内容变成可拖动的图片图层（移花接木同款交互）；
+        // 按住 Ctrl 拖动 = 复制一份出来，原位置保持原样
         // 动图页签不支持：那里的画面来自解码帧，抠起的"白底"不会反映到 GIF 上
         if (tool_ == Tool::Select && doc_->hasRegion && !doc_->IsGif()) {
             int rx = 0, ry = 0, rw = 0, rh = 0;
@@ -856,7 +930,7 @@ void Canvas::OnMouseDown(int x, int y, bool right) {
                 util::PtInRectF(RectF(static_cast<float>(rx), static_cast<float>(ry),
                                       static_cast<float>(rw), static_cast<float>(rh)),
                                 ix, iy)) {
-                if (BeginRegionContentMove(rx, ry, rw, rh, ix, iy)) return;
+                if (BeginRegionContentMove(rx, ry, rw, rh, ix, iy, ctrlDown_)) return;
             }
         }
 
@@ -968,7 +1042,9 @@ void Canvas::BeginDraw(float ix, float iy) {
 
 // 框选区内按下：把选区画面抠成图片图层，原位置用纯白直接烙进底图
 //（不是浮层，保存/导出后依然是白的）。抠出的图层随鼠标拖动，松手落位。
-bool Canvas::BeginRegionContentMove(int rx, int ry, int rw, int rh, float ix, float iy) {
+// copyOnly = true（Ctrl+拖动）时不填白，原位置保留一份。
+bool Canvas::BeginRegionContentMove(int rx, int ry, int rw, int rh, float ix, float iy,
+                                    bool copyOnly) {
     const int bw = doc_->Width();
     const int bh = doc_->Height();
     const int cx = (std::max)(0, rx);
@@ -983,7 +1059,7 @@ bool Canvas::BeginRegionContentMove(int rx, int ry, int rw, int rh, float ix, fl
         if (!doc_->undoStack.empty()) doc_->undoStack.pop_back();
         return false;
     }
-    {
+    if (!copyOnly) {
         Graphics g(doc_->base.get());
         g.SetInterpolationMode(InterpolationModeNearestNeighbor);
         g.SetPixelOffsetMode(PixelOffsetModeHalf);
@@ -1008,7 +1084,8 @@ bool Canvas::BeginRegionContentMove(int rx, int ry, int rw, int rh, float ix, fl
     moveBackup_ = doc_->annotations[idx]->Clone();
     Refresh();
     App::Instance().ShowStatusMessage(
-        L"已抠起选区画面：原位置已填白；拖到新位置松手，Delete 丢弃，Ctrl+Z 撤销");
+        copyOnly ? L"已复制选区画面：拖动到目标位置松手（原位置保持不变）"
+                 : L"已抠起选区画面：原位置已填白；拖到新位置松手，Delete 丢弃，Ctrl+Z 撤销");
     return true;
 }
 
@@ -1050,6 +1127,13 @@ void Canvas::OnMouseMove(int x, int y) {
         lastIx_ = ix;
         lastIy_ = iy;
         Refresh();
+        return;
+    }
+
+    if (dragMode_ == DragMode::RegionResize) {
+        ResizeRegion(activeHandle_, ix, iy);
+        Refresh();
+        App::Instance().UpdateStatus();
         return;
     }
 
@@ -1106,6 +1190,19 @@ void Canvas::OnMouseUp(int x, int y) {
         return;
     }
 
+    if (dragMode_ == DragMode::RegionResize) {
+        dragMode_ = DragMode::None;
+        if (doc_->hasRegion) {
+            App::Instance().ShowStatusMessage(
+                util::Format(L"选区大小：%d × %d",
+                             static_cast<int>(doc_->regionR - doc_->regionL),
+                             static_cast<int>(doc_->regionB - doc_->regionT)));
+        }
+        Refresh();
+        App::Instance().UpdateStatus();
+        return;
+    }
+
     if (dragMode_ == DragMode::Resize) {
         dragMode_ = DragMode::None;
         Refresh();
@@ -1118,7 +1215,8 @@ void Canvas::OnMouseUp(int x, int y) {
         if (sw >= 2 && sh >= 2) {
             doc_->SetRegion(startIx_, startIy_, ix, iy);
             App::Instance().ShowStatusMessage(
-                util::Format(L"已框选区域 %d×%d，可马赛克 / Ctrl+C 复制",
+                util::Format(L"已框选 %d×%d：拖 8 个黑点改大小，框内按住可拖动/抠图，"
+                             L"Ctrl+C 复制、Ctrl+X 剪切",
                              static_cast<int>(sw), static_cast<int>(sh)));
         } else {
             doc_->ClearRegion();
@@ -1202,7 +1300,9 @@ Canvas::HandleId Canvas::HitHandleOnAnn(const Annotation* ann, float ix, float i
     RectF b;
     ann->GetBounds(b);
     b.Inflate(3, 3);
-    const float tol = 10.0f;
+    // 容差按屏幕像素折算：缩小时手柄在屏幕上变小，判定范围也要跟着放大，
+    // 否则很难点中
+    const float tol = 10.0f / (std::max)(0.25f, doc_ ? doc_->zoom : 1.0f);
     // 点序必须与 HandleId 枚举一致：
     // NW, N, NE, E, SE, S, SW, W
     PointF pts[8] = {
@@ -1224,6 +1324,98 @@ Canvas::HandleId Canvas::HitHandleOnAnn(const Annotation* ann, float ix, float i
 
 Canvas::HandleId Canvas::HitResizeHandle(float ix, float iy) const {
     return HitHandleOnAnn(doc_ ? doc_->GetSelected() : nullptr, ix, iy);
+}
+
+// 框选区域的 8 个手柄：客户区坐标命中（手柄是屏幕固定大小，容差按屏幕像素算）
+Canvas::HandleId Canvas::HitRegionHandle(int cx, int cy) const {
+    if (!doc_ || !doc_->hasRegion) return HandleId::None;
+    const float l = doc_->regionL, t = doc_->regionT;
+    const float r = doc_->regionR, b = doc_->regionB;
+    const PointF img[8] = {
+        {l, t},                              // NW
+        {l + (r - l) / 2, t},                // N
+        {r, t},                              // NE
+        {r, t + (b - t) / 2},                // E
+        {r, b},                              // SE
+        {l + (r - l) / 2, b},                // S
+        {l, b},                              // SW
+        {l, t + (b - t) / 2}                 // W
+    };
+    const int tol = 7;
+    for (int i = 0; i < 8; ++i) {
+        int hx = 0, hy = 0;
+        ImageToClient(img[i].X, img[i].Y, hx, hy);
+        if (std::abs(hx - cx) <= tol && std::abs(hy - cy) <= tol)
+            return static_cast<HandleId>(i);
+    }
+    return HandleId::None;
+}
+
+bool Canvas::InRegion(float ix, float iy) const {
+    if (!doc_ || !doc_->hasRegion) return false;
+    return ix >= doc_->regionL && ix <= doc_->regionR &&
+           iy >= doc_->regionT && iy <= doc_->regionB;
+}
+
+// 拖手柄改选区大小：坐标取整到像素，保证能精确得到 25×15 这种整数尺寸
+void Canvas::ResizeRegion(HandleId h, float ix, float iy) {
+    if (!doc_ || !doc_->hasRegion) return;
+    float l = regionStart_.X;
+    float t = regionStart_.Y;
+    float r = regionStart_.X + regionStart_.Width;
+    float b = regionStart_.Y + regionStart_.Height;
+    const float mx = std::floor(ix + 0.5f);
+    const float my = std::floor(iy + 0.5f);
+    switch (h) {
+    case HandleId::NW: l = mx; t = my; break;
+    case HandleId::N:  t = my; break;
+    case HandleId::NE: r = mx; t = my; break;
+    case HandleId::E:  r = mx; break;
+    case HandleId::SE: r = mx; b = my; break;
+    case HandleId::S:  b = my; break;
+    case HandleId::SW: l = mx; b = my; break;
+    case HandleId::W:  l = mx; break;
+    default: break;
+    }
+    const float kMin = 2.0f;
+    if (r - l < kMin) {
+        if (h == HandleId::NW || h == HandleId::W || h == HandleId::SW) l = r - kMin;
+        else r = l + kMin;
+    }
+    if (b - t < kMin) {
+        if (h == HandleId::NW || h == HandleId::N || h == HandleId::NE) t = b - kMin;
+        else b = t + kMin;
+    }
+    l = (std::max)(0.0f, l);
+    t = (std::max)(0.0f, t);
+    r = (std::min)(static_cast<float>(doc_->Width()), r);
+    b = (std::min)(static_cast<float>(doc_->Height()), b);
+    if (r - l < kMin || b - t < kMin) return;
+    doc_->SetRegion(l, t, r, b);
+}
+
+// 紧跟鼠标的「宽 × 高」提示（黑底白字，和拉框时的提示同一套样式）
+void Canvas::DrawSizeTip(Graphics& g, int clientX, int clientY, int w, int h) {
+    wchar_t tip[64];
+    swprintf_s(tip, L"%d × %d", w, h);
+    FontFamily family(L"Segoe UI");
+    Font font(&family, 12, FontStyleBold, UnitPixel);
+    RectF meas;
+    g.MeasureString(tip, -1, &font, PointF(0, 0), &meas);
+    int bw = static_cast<int>(meas.Width) + 12;
+    int bh = static_cast<int>(meas.Height) + 6;
+    int tx = clientX + 14;
+    int ty = clientY + 16;
+    RECT rc;
+    GetClientRect(hwnd_, &rc);
+    if (tx + bw > rc.right - 4) tx = clientX - bw - 6;
+    if (ty + bh > rc.bottom - 4) ty = clientY - bh - 6;
+    if (tx < 4) tx = 4;
+    if (ty < 4) ty = 4;
+    SolidBrush bg(Color(215, 20, 20, 20));
+    SolidBrush fg(Color(255, 255, 255, 255));
+    g.FillRectangle(&bg, tx, ty, bw, bh);
+    g.DrawString(tip, -1, &font, PointF(static_cast<REAL>(tx + 6), static_cast<REAL>(ty + 3)), &fg);
 }
 
 void Canvas::ResizeSelected(HandleId h, float ix, float iy) {
@@ -1325,6 +1517,42 @@ void Canvas::CopySelection() {
     if (!doc_) return;
     doc_->CopySelectionToClipboard(nullptr);
     App::Instance().ShowStatusMessage(L"已复制到剪贴板（可粘贴到外部或当前页签）");
+}
+
+// Ctrl+X：剪切。框选区域 = 复制 + 原位置填白；选中的浮动图片图层 = 复制 + 删掉该图层。
+// 两种情况都能紧接着 Ctrl+V 粘贴成新的浮动图层（可再拖手柄改大小）。
+bool Canvas::CutSelection() {
+    if (!doc_ || !doc_->base) return false;
+
+    int x = 0, y = 0, w = 0, h = 0;
+    if (doc_->GetRegion(x, y, w, h)) {
+        if (!doc_->CopySelectionToClipboard(nullptr)) return false;
+        doc_->PushUndo();
+        {
+            Graphics g(doc_->base.get());
+            g.SetPixelOffsetMode(PixelOffsetModeHalf);
+            SolidBrush white(Color(255, 255, 255, 255));
+            g.FillRectangle(&white, x, y, w, h);
+        }
+        Refresh();
+        App::Instance().UpdateStatus();
+        App::Instance().ShowStatusMessage(
+            L"已剪切该区域（原位置已填白）：Ctrl+V 可粘贴成浮动图层，拖手柄可改大小");
+        return true;
+    }
+
+    Annotation* sel = doc_->GetSelected();
+    if (sel && sel->type == AnnType::Image) {
+        if (!doc_->CopySelectionToClipboard(nullptr)) return false;
+        doc_->DeleteSelected();   // 内部会压一次撤销栈
+        Refresh();
+        App::Instance().UpdateStatus();
+        App::Instance().ShowStatusMessage(L"已剪切该浮动图层：Ctrl+V 可重新粘贴");
+        return true;
+    }
+
+    App::Instance().ShowStatusMessage(L"剪切前请先用「选择」框选一块区域，或点选一个浮动图层");
+    return false;
 }
 
 void Canvas::PasteFromBuffer() {

@@ -441,6 +441,9 @@ std::unique_ptr<ImageAnn> Document::CreatePasteFrom(std::unique_ptr<Bitmap> bmp,
     float h = static_cast<float>(img->image->GetHeight());
     if (atX < 0) atX = (std::max)(0.0f, (Width() - w) * 0.5f);
     if (atY < 0) atY = (std::max)(0.0f, (Height() - h) * 0.5f);
+    // 贴在整数像素上：100% 显示时粘贴进来的像素与原来逐像素一致（不会被重采样）
+    atX = static_cast<float>(std::floor(atX + 0.5f));
+    atY = static_cast<float>(std::floor(atY + 0.5f));
     img->rect = RectF(atX, atY, w, h);
     return img;
 }

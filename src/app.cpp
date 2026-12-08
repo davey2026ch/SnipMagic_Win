@@ -467,6 +467,10 @@ int App::Run() {
                 Canvas::Instance().CopySelection();
                 continue;
             }
+            if (ctrl && msg.wParam == 'X') {
+                Canvas::Instance().CutSelection();
+                continue;
+            }
             if (ctrl && msg.wParam == 'V') {
                 Canvas::Instance().PasteFromBuffer();
                 continue;
@@ -2210,7 +2214,7 @@ void App::UpdateStatus() {
                               d->name.c_str(), d->Width(), d->Height(), z);
             int rx, ry, rw, rh;
             if (d->GetRegion(rx, ry, rw, rh)) {
-                p3 = util::Format(L"框选 %d×%d  ·  可马赛克/复制", rw, rh);
+                p3 = util::Format(L"框选 %d×%d  ·  拖手柄改大小 / 框内拖动可抠图", rw, rh);
             } else if (d->GetSelected()) {
                 RectF b;
                 d->GetSelected()->GetBounds(b);

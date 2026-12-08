@@ -12,8 +12,10 @@ void Annotation::DrawSelection(Graphics& g) const {
     g.DrawRectangle(&pen, rc);
 
     // 8 handles — 与 HitHandleOnAnn / HandleId 同序：NW N NE E SE S SW W
-    const float hs = 5.0f;
-    SolidBrush br(Color(255, 0, 120, 215));
+    // 与框选区域的黑色手柄保持同一套视觉：黑底 + 细白描边（深色画面也看得见）
+    const float hs = 6.0f;
+    SolidBrush br(Color(255, 20, 20, 20));
+    Pen edge(Color(255, 255, 255, 255), 1.0f);
     PointF pts[8] = {
         {rc.X, rc.Y},
         {rc.X + rc.Width / 2, rc.Y},
@@ -25,7 +27,9 @@ void Annotation::DrawSelection(Graphics& g) const {
         {rc.X, rc.Y + rc.Height / 2}
     };
     for (auto& p : pts) {
-        g.FillRectangle(&br, p.X - hs / 2, p.Y - hs / 2, hs, hs);
+        RectF hr(p.X - hs / 2, p.Y - hs / 2, hs, hs);
+        g.FillRectangle(&br, hr);
+        g.DrawRectangle(&edge, hr);
     }
 }
 
@@ -414,8 +418,9 @@ std::unique_ptr<Annotation> ImageAnn::Clone() const {
 
 void ImageAnn::Draw(Graphics& g) const {
     if (!image) return;
-    g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
-    g.DrawImage(image.get(), rect);
+    // 用带 wrap-mode 的贴图方式：目标矩形非整数像素或缩放时，
+    // 不会在四周留一圈被抬亮的浅色边框
+    util::DrawImageNoEdgeHalo(g, image.get(), rect);
 }
 
 bool ImageAnn::HitTest(float x, float y) const {

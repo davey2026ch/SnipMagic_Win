@@ -339,6 +339,22 @@ inline std::unique_ptr<Gdiplus::Bitmap> PixelateBitmap(Gdiplus::Bitmap* src, int
     return out;
 }
 
+// 把位图按目标矩形贴到画布上，且不在四周留下「亮边」。
+// GDI+ 默认把位图之外的透明像素也算进插值，因此只要目标矩形不是整数像素、
+// 或发生了缩放，图像最外圈就会被抬亮成一圈浅浅的边框（粘贴图片时最明显）。
+// wrap-mode 让边缘采样取图内像素：1:1 整位贴图仍然逐像素一致，缩放时也没有亮边。
+inline void DrawImageNoEdgeHalo(Gdiplus::Graphics& g, Gdiplus::Image* img,
+                                const Gdiplus::RectF& dst) {
+    if (!img) return;
+    g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+    Gdiplus::ImageAttributes ia;
+    ia.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
+    g.DrawImage(img, dst, 0, 0,
+                static_cast<Gdiplus::REAL>(img->GetWidth()),
+                static_cast<Gdiplus::REAL>(img->GetHeight()),
+                Gdiplus::UnitPixel, &ia);
+}
+
 // Crop region from bitmap
 inline std::unique_ptr<Gdiplus::Bitmap> CropBitmap(Gdiplus::Bitmap* src, int x, int y, int w, int h) {
     if (!src || w <= 0 || h <= 0) return nullptr;
