@@ -50,6 +50,12 @@ struct AppSettings {
     // 默认关闭 —— 截图内容全程只在内存里，磁盘上不留任何痕迹。
     bool clipboardHtmlTempFile = false;
 
+    // 复制到 Word / WPS / 邮件等外部软件时，HTML 里图片的显示宽度上限（像素，96dpi）。
+    // 这些程序粘贴 HTML 只认 <img width> 属性（CSS 全忽略），写原始像素会把整屏截图
+    // 插成 20in 宽、溢出正文栏（WPS 不会自动缩到栏宽）；这里夹到 A4 正文宽
+    // （14.65cm≈554px，默认 550 留余量）。0 = 不缩放。只影响显示尺寸，不影响像素。
+    int copyFitWidthPx = 550;
+
     // 取色器「最近使用」颜色（最新在前，最多 kRecentColorMax 个；持久化到 ini）
     // 宫格 8 列 × 3 行 = 24 格，其中前 3 格是固定色（红/黑/白，不可替换），
     // 因此「最近使用」最多记 21 个

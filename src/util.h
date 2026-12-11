@@ -527,8 +527,43 @@ inline void PurgeClipboardTempFiles(bool removeDir = true) {
 // CF_HTML 规范：头部 4 个 10 位十进制偏移按 UTF-8 字节计算；四个字段名长度
 // 各不相同（StartFragment: 是 14 字符），所以头长不固定——先格式化一次测出
 // 实际头长，再回填真实偏移（偏移恒为 10 位数字，回填不改变头长）。
+//
+// ★ 粘贴到 Word / WPS 的显示尺寸（2026-12-11 修「图片溢出页面」）：
+//   两个引擎脾气不同，本机实测结论：
+//   · WPS Writer 12.1（本机默认 .docx 程序，连 Word.Application 这个 ProgID 也被它占了）：
+//     **只认 <img> 的 width/height 属性**，按 px 解释、96dpi 折磅（1px = 0.75pt）；
+//     CSS 的 width:100% / max-width / 400pt / 6.5in 全被忽略，退回图片原始像素；
+//     而且图片比正文栏宽时**不会自动缩**——整屏截图就按 20in 插进去，溢出页面。
+//   · Microsoft Word 16.0：同样只认属性，但比栏宽时会自己缩到栏宽。
+//   实测对照（原图 2000×1000，A4+3.17cm 页边距的正文栏宽 415.3pt）：
+//       width="2000"             WPS->1500pt（溢出）     Word->415.3pt（自动缩）
+//       width="100%"             WPS->1500pt（属性无效）
+//       style="width:100%"       WPS->1500pt（CSS 无效）
+//       style="width:400pt"      WPS->1500pt（CSS 无效）
+//       style="width:6.5in"      WPS->1500pt（CSS 无效）
+//       width="400" height="200" WPS->300pt（生效）      Word->300pt（同样生效）
+//   唯一管用的旋钮就是属性里那个像素数字 —— 于是把显示宽度夹到 A4 正文宽以内：
+//   14.65cm ≈ 554px，取 550px（412.5pt，比栏宽窄 0.1cm，肉眼无差别）。
+//   代价：Word 本来会自己缩到 415.3pt，现在 412.5pt（差 0.7%，看不出）；
+//   收益：WPS 不再溢出。只影响「显示多大」——文档里存的仍是原始像素
+//   （存成 docx 后 word/media 里还是 2000×1400），事后手动拉大不糊。
+//   ini 里 CopyFitWidthPx 可改这个上限（0 = 不缩放，按原始像素插入）。
+const int kWordFitWidthPx = 550;
+
+// 算出 CF_HTML 里要写的显示尺寸（像素）：宽度超过 fitPx 就等比缩到 fitPx，
+// 否则原样。放成独立函数是为了能脱离剪贴板做单元验证。
+inline void HtmlDisplaySize(UINT w, UINT h, int fitPx, UINT& outW, UINT& outH) {
+    outW = w;
+    outH = h;
+    if (fitPx > 0 && w > static_cast<UINT>(fitPx)) {
+        outW = static_cast<UINT>(fitPx);
+        outH = static_cast<UINT>(static_cast<double>(h) * fitPx / w + 0.5);
+        if (outH < 1) outH = 1;
+    }
+}
+
 inline void SetClipboardHtmlFormat(UINT fmt, const std::vector<BYTE>& png, UINT w, UINT h,
-                                   bool allowTempFile) {
+                                   bool allowTempFile, int fitWidthPx = kWordFitWidthPx) {
     if (png.empty()) return;
 
     // 文件形式的引用地址（只有开了兼容开关才生成）
@@ -577,8 +612,12 @@ inline void SetClipboardHtmlFormat(UINT fmt, const std::vector<BYTE>& png, UINT 
         PurgeClipboardTempFiles(false);
     }
 
+    // 显示尺寸：比 fitWidthPx 宽就等比缩小（fitWidthPx<=0 表示不缩放，保持原始像素）
+    UINT dw = w, dh = h;
+    HtmlDisplaySize(w, h, fitWidthPx, dw, dh);
+
     std::string frag = "<img src=\"data:image/png;base64," + Base64Encode(png) +
-                       "\" width=\"" + std::to_string(w) + "\" height=\"" + std::to_string(h) +
+                       "\" width=\"" + std::to_string(dw) + "\" height=\"" + std::to_string(dh) +
                        "\"";
     if (!uri.empty()) frag += " onerror=\"this.onerror=null;this.src='" + uri + "'\"";
     frag += ">";
@@ -634,7 +673,10 @@ inline bool BitmapHasAlpha(Gdiplus::Bitmap* bmp) {
 
 // Put GDI+ bitmap onto Windows clipboard as CF_DIB
 // allowHtmlTempFile=true 时才会为 CF_HTML 生成临时 PNG 文件（见 SetClipboardHtmlFormat）
-inline bool BitmapToClipboard(Gdiplus::Bitmap* bmp, bool allowHtmlTempFile = false) {
+// fitWidthPx：CF_HTML 里的显示宽度上限（见 SetClipboardHtmlFormat 上面的实测说明），
+//   超过就等比缩小，只影响 Word/邮件里"显示多大"，不影响 CF_DIB/PNG 的原始像素。
+inline bool BitmapToClipboard(Gdiplus::Bitmap* bmp, bool allowHtmlTempFile = false,
+                              int fitWidthPx = kWordFitWidthPx) {
     if (!bmp) return false;
     // 剪贴板可能被输入法、剪贴板历史等程序短暂占用，OpenClipboard 会失败；
     // 这里重试几次，避免整次复制（含临时文件清理）被悄悄跳过
@@ -730,7 +772,7 @@ inline bool BitmapToClipboard(Gdiplus::Bitmap* bmp, bool allowHtmlTempFile = fal
     // 默认把图片以 data URI 内嵌（不落盘）；只有开了「邮件客户端兼容」才额外写临时文件。
     // 失败不影响 CF_DIB / PNG。
     if (UINT htmlFmt = RegisterClipboardFormatW(L"HTML Format")) {
-        SetClipboardHtmlFormat(htmlFmt, png, w, h, allowHtmlTempFile);
+        SetClipboardHtmlFormat(htmlFmt, png, w, h, allowHtmlTempFile, fitWidthPx);
     }
     CloseClipboard();
     return true;

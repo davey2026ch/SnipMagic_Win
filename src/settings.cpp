@@ -238,6 +238,10 @@ void AppSettings::Load() {
     captureCursorShot = IniInt(L"Settings", L"CaptureCursorShot", 0) != 0;
     captureCursorGif = IniInt(L"Settings", L"CaptureCursorGif", 1) != 0;
     clipboardHtmlTempFile = IniInt(L"Settings", L"ClipboardHtmlTempFile", 0) != 0;
+    // HTML 图片显示宽度上限（px）；0 = 不缩放。异常值夹到 0..4000
+    copyFitWidthPx = IniInt(L"Settings", L"CopyFitWidthPx", 550);
+    if (copyFitWidthPx < 0) copyFitWidthPx = 0;
+    if (copyFitWidthPx > 4000) copyFitWidthPx = 4000;
 
     // 历史色里若混着固定常用色（红/黑/白），读入时就剔除并存回，避免与固定格重复
     {
@@ -272,6 +276,7 @@ void AppSettings::Save() const {
     IniWriteInt(L"Settings", L"CaptureCursorShot", captureCursorShot ? 1 : 0);
     IniWriteInt(L"Settings", L"CaptureCursorGif", captureCursorGif ? 1 : 0);
     IniWriteInt(L"Settings", L"ClipboardHtmlTempFile", clipboardHtmlTempFile ? 1 : 0);
+    IniWriteInt(L"Settings", L"CopyFitWidthPx", copyFitWidthPx);
     IniWrite(L"Settings", L"RecentColors", RecentColorsToIni(recentColors));
     IniWrite(L"Settings", L"MinerUToken", util::TrimToken(mineruToken));
     IniWrite(L"Settings", L"VolcApiKey", util::TrimToken(volcApiKey));
