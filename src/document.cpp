@@ -520,8 +520,13 @@ bool Document::CopySelectionToClipboard(Bitmap** outInternal) {
                         external = std::move(bordered);
                     }
                 }
+                // 模式 0（默认）：先只放位图+PNG，主程序按前台程序动态补/撤 CF_HTML
+                //（切到 Foxmail/Word/WPS 才补，浏览器/其他程序保持没有 HTML）；
+                // 模式 1 总是立刻带 HTML（旧行为）；模式 2 完全不放。
+                const int htmlMode = Settings().clipboardHtmlMode;
                 util::BitmapToClipboard(external.get(), Settings().clipboardHtmlTempFile,
-                                        Settings().copyFitWidthPx); // CF_DIB + PNG + HTML Format
+                                        Settings().copyFitWidthPx,
+                                        htmlMode != 2, htmlMode == 1 ? 1 : 0);
                 GlobalPasteBuffer().Set(std::move(internal));
                 return true;
             }
@@ -557,8 +562,10 @@ bool Document::CopySelectionToClipboard(Bitmap** outInternal) {
         external.reset(crop->Clone(0, 0, crop->GetWidth(), crop->GetHeight(),
                                    PixelFormat32bppARGB));
     }
+    const int htmlMode = Settings().clipboardHtmlMode;
     util::BitmapToClipboard(external.get(), Settings().clipboardHtmlTempFile,
-                           Settings().copyFitWidthPx); // CF_DIB + PNG + HTML Format
+                           Settings().copyFitWidthPx,
+                           htmlMode != 2, htmlMode == 1 ? 1 : 0);
     GlobalPasteBuffer().Set(std::unique_ptr<Bitmap>(
         crop->Clone(0, 0, crop->GetWidth(), crop->GetHeight(), PixelFormat32bppARGB)));
     return true;

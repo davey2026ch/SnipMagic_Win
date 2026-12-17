@@ -56,6 +56,14 @@ struct AppSettings {
     // （14.65cm≈554px，默认 550 留余量）。0 = 不缩放。只影响显示尺寸，不影响像素。
     int copyFitWidthPx = 550;
 
+    // 剪贴板是否放 "HTML Format"（CF_HTML）：
+    //   0 = 智能（默认）：复制时只放 CF_DIB+PNG，主程序按前台程序动态补/撤 HTML——
+    //       切到 Word/WPS/Foxmail 等办公/邮件软件时补上（贴图/夹宽/邮件正常），
+    //       浏览器/聊天/网页壳应用保持没有 HTML，避免网页编辑器拿 data URI 图片保存丢图。
+    //   1 = 总是放（旧行为）；2 = 从不放。
+    // 可用 ini [Settings] ClipboardHtmlMode=0/1/2 手动覆盖。
+    int clipboardHtmlMode = 0;
+
     // 取色器「最近使用」颜色（最新在前，最多 kRecentColorMax 个；持久化到 ini）
     // 宫格 8 列 × 3 行 = 24 格，其中前 3 格是固定色（红/黑/白，不可替换），
     // 因此「最近使用」最多记 21 个

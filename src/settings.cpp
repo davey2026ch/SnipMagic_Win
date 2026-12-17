@@ -243,6 +243,10 @@ void AppSettings::Load() {
     if (copyFitWidthPx < 0) copyFitWidthPx = 0;
     if (copyFitWidthPx > 4000) copyFitWidthPx = 4000;
 
+    // CF_HTML 投放策略：0=智能（默认，仅办公/邮件软件）1=总是 2=从不
+    clipboardHtmlMode = IniInt(L"Settings", L"ClipboardHtmlMode", 0);
+    if (clipboardHtmlMode < 0 || clipboardHtmlMode > 2) clipboardHtmlMode = 0;
+
     // 历史色里若混着固定常用色（红/黑/白），读入时就剔除并存回，避免与固定格重复
     {
         std::wstring rawRecent = IniValue(L"Settings", L"RecentColors", L"");
@@ -277,6 +281,7 @@ void AppSettings::Save() const {
     IniWriteInt(L"Settings", L"CaptureCursorGif", captureCursorGif ? 1 : 0);
     IniWriteInt(L"Settings", L"ClipboardHtmlTempFile", clipboardHtmlTempFile ? 1 : 0);
     IniWriteInt(L"Settings", L"CopyFitWidthPx", copyFitWidthPx);
+    IniWriteInt(L"Settings", L"ClipboardHtmlMode", clipboardHtmlMode);
     IniWrite(L"Settings", L"RecentColors", RecentColorsToIni(recentColors));
     IniWrite(L"Settings", L"MinerUToken", util::TrimToken(mineruToken));
     IniWrite(L"Settings", L"VolcApiKey", util::TrimToken(volcApiKey));

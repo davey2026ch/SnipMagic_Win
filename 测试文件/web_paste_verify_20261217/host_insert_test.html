@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html><meta charset="utf-8"><title>empty host insert test</title>
+<iframe id="f" style="width:600px;height:200px;border:1px solid #999"></iframe>
+<pre id="log"></pre>
+<script>
+function simulate(mode) {
+  const f = document.getElementById('f');
+  const d = f.contentDocument;
+  d.open();
+  d.write('<html><body></body></html>');
+  d.close();
+  d.designMode = 'on';
+  const body = d.body;
+  const host = d.createElement('yd-mg-icon');
+  host.id = 'yd-mg-icon-host';
+  host.style.position = 'fixed';
+  host.style.zIndex = '2147483647';
+  body.appendChild(host);
+  body.appendChild(d.createElement('yd-mg-block-icon'));
+  body.focus();
+  let r = d.createRange();
+  r.setStart(body, 0); r.collapse(true);
+  if (mode === 'divFirst') {
+    const div = d.createElement('div'); div.textContent = 'loading';
+    r.deleteContents(); r.insertNode(div); r.collapse(false);
+    div.remove();
+  }
+  const img = d.createElement('img');
+  img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+  r.insertNode(img);
+  const out = { parent: img.parentElement.nodeName + '#' + img.parentElement.id,
+                body: body.innerHTML.slice(0, 300) };
+  document.getElementById('log').textContent = JSON.stringify(out, null, 2);
+  return out;
+}
+window.simulate = simulate;
+</script>
+</html>

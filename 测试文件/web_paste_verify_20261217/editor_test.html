@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>网页富文本粘贴回放</title>
+<style>
+  body { font-family: "Microsoft YaHei", sans-serif; margin: 24px; }
+  #ed { width: 760px; min-height: 220px; border: 1px solid #999; padding: 8px; }
+  #log, #saved { background: #f4f4f4; padding: 8px; white-space: pre-wrap; word-break: break-all; }
+</style>
+<h3>模拟网页富文本编辑器（粘贴 → 保存）</h3>
+<div id="ed" contenteditable="true"></div>
+<button id="save">保存</button>
+<pre id="log"></pre>
+<pre id="saved"></pre>
+<script>
+  var ed = document.getElementById('ed');
+  var logEl = document.getElementById('log');
+  var savedEl = document.getElementById('saved');
+  window.__paste = null;
+
+  // 模拟常见网页编辑器：粘贴时优先看是否有图片文件 → 走上传得到服务器地址；
+  // 否则采用剪贴板里的 HTML（若里面是 data: 图片，内容区可显示，但后台保存会过滤 data:）
+  ed.addEventListener('paste', function (e) {
+    var dt = e.clipboardData;
+    var info = {
+      types: Array.prototype.slice.call(dt.types || []),
+      files: Array.prototype.slice.call(dt.files || []).map(function (f) { return f.type + ':' + f.size; }),
+      htmlLen: (dt.getData('text/html') || '').length,
+      plainLen: (dt.getData('text/plain') || '').length,
+      branch: ''
+    };
+    var img = null;
+    for (var i = 0; i < (dt.files || []).length; ++i) {
+      if (dt.files[i].type.indexOf('image/') === 0) { img = dt.files[i]; break; }
+    }
+    // 很多网页编辑器在粘贴时「只要剪贴板带 text/html 就走 HTML 分支」；
+    // 只有纯图片（没有 HTML）时才走图片上传
+    if (info.htmlLen > 0) {
+      info.branch = 'use-html';
+      // 不 preventDefault：让浏览器按默认方式插入 HTML 里的 <img src="data:...">
+      setTimeout(function () { info.editorInner = ed.innerHTML.slice(0, 120); }, 0);
+    } else if (img) {
+      info.branch = 'upload-file';
+      e.preventDefault();
+      var url = URL.createObjectURL(img);
+      ed.innerHTML = '<img class="uploaded" src="' + url + '">';
+    }
+    window.__paste = info;
+    setTimeout(function () { logEl.textContent = JSON.stringify(window.__paste, null, 2); }, 0);
+  });
+
+  document.getElementById('save').addEventListener('click', function () {
+    // 模拟后台保存时过滤 base64 data URI 图片（企业系统常见安全过滤）
+    var cleaned = ed.innerHTML.replace(/<img[^>]*src="data:[^"]*"[^>]*>/g, '');
+    savedEl.textContent = cleaned;
+    window.__saved = cleaned;
+  });
+</script>
+</html>

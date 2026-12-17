@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>iframe designMode 粘贴探针</title>
+<style>body{font-family:sans-serif;margin:20px}#f{width:700px;height:200px;border:1px solid #999}#log{white-space:pre-wrap;background:#f4f4f4;padding:8px}</style>
+<h3>iframe designMode 粘贴探针（复刻 KindEditor 的 iframe 编辑区）</h3>
+<iframe id="f"></iframe>
+<pre id="log"></pre>
+<script>
+  const f = document.getElementById('f');
+  f.contentDocument.open();
+  f.contentDocument.write('<html><body style="font-family:sans-serif"></body></html>');
+  f.contentDocument.close();
+  f.contentDocument.designMode = 'on';
+  window.__events = [];
+  f.contentDocument.body.addEventListener('paste', function (e) {
+    const dt = e.clipboardData;
+    const items = [];
+    for (let i = 0; i < (dt.items || []).length; ++i) {
+      const it = dt.items[i];
+      const file = it.kind === 'file' ? it.getAsFile() : null;
+      items.push({kind: it.kind, type: it.type, file: file ? (file.type + ':' + file.size + ':' + (file.name||'')) : null});
+    }
+    const info = {
+      types: Array.from(dt.types || []),
+      items: items,
+      files: Array.from(dt.files || []).map(x => x.type + ':' + x.size),
+      htmlLen: (dt.getData('text/html') || '').length,
+      textLen: (dt.getData('text/plain') || '').length
+    };
+    window.__events.push(info);
+    document.getElementById('log').textContent = JSON.stringify(info, null, 2);
+  });
+</script>
+</html>

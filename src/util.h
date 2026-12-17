@@ -479,6 +479,65 @@ inline std::string Base64Encode(const std::vector<BYTE>& data) {
     return Base64Encode(data.data(), data.size());
 }
 
+// ---------- 复制目标识别：决定要不要往剪贴板放 CF_HTML ----------
+// 背景（2026-12-17 修「粘贴到网页富文本编辑器，保存后图片丢失」）：
+//   网页编辑器（wangEditor / UEditor 等）粘贴时如果看见 "HTML Format"，会直接采用
+//   里面的 HTML（我们是 <img src="data:image/png;base64,...">），而不是走它自己的
+//   「图片另存/上传」逻辑；这类系统的后端保存时又会过滤 data: 图片，结果保存后图片消失。
+//   其他截图软件只放位图/PNG，编辑器便走自己的上传流程，所以正常。
+//   而 Word/WPS/Foxmail 又确实需要 CF_HTML（WPS 靠它把整屏图夹到正文宽，Foxmail 只认它）。
+//   所以按「截图前前台是哪个程序」自动分流：办公/邮件软件给 HTML，其余（浏览器、聊天、
+//   网页壳应用等）只给 CF_DIB + PNG + 显式位图，跟主流截图软件一致。
+inline std::wstring ProcessBaseNameLower(DWORD pid) {
+    if (!pid) return L"";
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return L"";
+    wchar_t path[1024] = {};
+    DWORD len = 1024;
+    std::wstring name;
+    if (QueryFullProcessImageNameW(h, 0, path, &len)) {
+        std::wstring s(path, len);
+        size_t pos = s.find_last_of(L"\\/");
+        name = (pos == std::wstring::npos) ? s : s.substr(pos + 1);
+    }
+    CloseHandle(h);
+    for (auto& c : name) {
+        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+    }
+    return name;
+}
+
+// 当前前台窗口对应的进程名（小写，如 "chrome.exe"）；取不到返回空串
+inline std::wstring ForegroundProcessName() {
+    HWND fg = GetForegroundWindow();
+    if (!fg) return L"";
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    return ProcessBaseNameLower(pid);
+}
+
+// 只有这些「办公 / 邮件」类程序才需要 CF_HTML：Word / Excel / PPT / Outlook / WPS /
+// Foxmail / Thunderbird 等。浏览器、聊天软件、未知程序一律不给，避免网页编辑器误走
+// data URI 分支。白名单之外要加就加在这里（名字按小写 exe 名）。
+inline bool IsOfficeHtmlTarget(const std::wstring& exeName) {
+    std::wstring n = exeName;
+    for (auto& c : n) {
+        if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+    }
+    if (n.empty()) return false;
+    static const wchar_t* kTargets[] = {
+        L"winword.exe", L"excel.exe", L"powerpnt.exe", L"outlook.exe",
+        L"onenote.exe",  L"mspub.exe", L"visio.exe",   L"olk.exe",
+        L"wps.exe",      L"et.exe",    L"wpp.exe",
+        L"foxmail.exe",  L"thunderbird.exe", L"betterbird.exe", L"winmail.exe",
+        L"dreammail.exe", L"emclient.exe",
+    };
+    for (const wchar_t* t : kTargets) {
+        if (n == t) return true;
+    }
+    return false;
+}
+
 // 剪贴板 HTML 引用的临时图片目录。只在「邮件客户端兼容」开关打开时才用得上，
 // 默认完全不写这个目录（截图内容全程留在内存里）。
 inline std::wstring ClipboardTempDir() {
@@ -562,9 +621,45 @@ inline void HtmlDisplaySize(UINT w, UINT h, int fitPx, UINT& outW, UINT& outH) {
     }
 }
 
-inline void SetClipboardHtmlFormat(UINT fmt, const std::vector<BYTE>& png, UINT w, UINT h,
-                                   bool allowTempFile, int fitWidthPx = kWordFitWidthPx) {
-    if (png.empty()) return;
+// ---------- 剪贴板「按前台目标补/撤 CF_HTML」----------
+// 浏览器/网页编辑器不能看到 "HTML Format"（会优先插 data URI 图片，保存时被后台过滤）；
+// 但 Foxmail/Word/WPS 等办公/邮件软件又必须靠它贴图/控制显示宽度。
+// 复制时先只放 CF_DIB + PNG（浏览器安全），同时记下这张图；主程序用 100ms 定时器盯前台
+// 进程：切到 Foxmail/Word/WPS 时把 CF_HTML 补进当前剪贴板（不用重写位图），切回浏览器/其他
+// 程序时再撤掉 HTML（重建 CF_DIB+PNG）。这样不再依赖「截图那一刻谁在前台」。
+inline HWND& ClipboardOwnerWindow() {
+    static HWND h = nullptr;
+    return h;
+}
+inline void SetClipboardOwnerWindow(HWND h) { ClipboardOwnerWindow() = h; }
+
+inline constexpr UINT_PTR kClipboardWatchTimerId = 4; // App WM_TIMER 里处理
+
+struct ClipboardTargetState {
+    bool active = false;      // 正在盯这份由本程序放入的剪贴板
+    bool htmlPresent = false; // 当前剪贴板里是否已放 CF_HTML
+    bool allowTempFile = false;
+    int fitWidthPx = 550;
+    UINT w = 0, h = 0;
+    DWORD seq = 0;            // 最近一次由我们写入后的剪贴板序号
+    HWND lastFg = nullptr;    // 上次检查时的前台窗口（没换前台就不必重复查进程）
+    bool lastWantHtml = false;
+    std::vector<BYTE> dib;    // CF_DIB 原始字节（撤 HTML 时重建用）
+    std::vector<BYTE> png;    // PNG 字节
+    std::vector<BYTE> html;   // 已生成的 CF_HTML 字节（含 NUL）
+};
+inline ClipboardTargetState& ClipboardTargetStateRef() {
+    static ClipboardTargetState st;
+    return st;
+}
+inline void ResetClipboardTargetState() {
+    ClipboardTargetStateRef() = ClipboardTargetState{};
+}
+
+// 生成 CF_HTML 的完整字节（含末尾 NUL），同时按 allowTempFile 决定是否落临时 PNG。
+inline std::vector<BYTE> BuildClipboardHtmlPayload(const std::vector<BYTE>& png, UINT w, UINT h,
+                                                   bool allowTempFile, int fitWidthPx) {
+    if (png.empty()) return {};
 
     // 文件形式的引用地址（只有开了兼容开关才生成）
     std::string uri;
@@ -634,13 +729,23 @@ inline void SetClipboardHtmlFormat(UINT fmt, const std::vector<BYTE>& png, UINT 
     _snprintf_s(header, _TRUNCATE, kHeaderFmt,
                 headerLen, headerLen + html.size(),
                 headerLen + pre.size(), headerLen + pre.size() + frag.size());
-    if (strlen(header) != headerLen) return; // 头部长度异常则放弃，避免产出坏格式
+    if (strlen(header) != headerLen) return {}; // 头部长度异常则放弃，避免产出坏格式
 
     std::string full = std::string(header) + html;
-    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, full.size() + 1);
+    std::vector<BYTE> out(full.begin(), full.end());
+    out.push_back(0); // 与老实现一致：剪贴板内存末尾带 NUL
+    return out;
+}
+
+inline void SetClipboardHtmlFormat(UINT fmt, const std::vector<BYTE>& png, UINT w, UINT h,
+                                   bool allowTempFile, int fitWidthPx = kWordFitWidthPx) {
+    if (png.empty()) return;
+    std::vector<BYTE> full = BuildClipboardHtmlPayload(png, w, h, allowTempFile, fitWidthPx);
+    if (full.empty()) return;
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, full.size());
     if (!hMem) return;
     if (void* p = GlobalLock(hMem)) {
-        memcpy(p, full.c_str(), full.size() + 1);
+        memcpy(p, full.data(), full.size());
         GlobalUnlock(hMem);
         if (SetClipboardData(fmt, hMem) == nullptr) {
             GlobalFree(hMem); // 系统未接管，自己释放
@@ -648,6 +753,109 @@ inline void SetClipboardHtmlFormat(UINT fmt, const std::vector<BYTE>& png, UINT 
     } else {
         GlobalFree(hMem);
     }
+}
+
+// 把一段字节以指定剪贴板格式放进当前已打开的剪贴板（调用方保证已 OpenClipboard）
+inline bool SetClipboardBytes(UINT fmt, const void* data, size_t len) {
+    if (!fmt || !data || !len) return false;
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, len);
+    if (!h) return false;
+    if (void* p = GlobalLock(h)) {
+        memcpy(p, data, len);
+        GlobalUnlock(h);
+        if (SetClipboardData(fmt, h) == nullptr) {
+            GlobalFree(h);
+            return false;
+        }
+        return true;
+    }
+    GlobalFree(h);
+    return false;
+}
+
+// 给当前这份（仍是自己的）剪贴板补上 CF_HTML（不重写 CF_DIB/PNG）
+inline bool AddClipboardHtmlNow(HWND owner, ClipboardTargetState& st) {
+    UINT htmlFmt = RegisterClipboardFormatW(L"HTML Format");
+    if (!htmlFmt) return false;
+    if (st.html.empty()) {
+        st.html = BuildClipboardHtmlPayload(st.png, st.w, st.h, st.allowTempFile, st.fitWidthPx);
+    }
+    if (st.html.empty()) return false;
+    bool opened = false;
+    for (int i = 0; i < 5 && !opened; ++i) {
+        opened = OpenClipboard(owner) != FALSE;
+        if (!opened) Sleep(10);
+    }
+    if (!opened) return false;
+    if (GetClipboardOwner() != owner) {
+        CloseClipboard();
+        return false;
+    }
+    bool ok = SetClipboardBytes(htmlFmt, st.html.data(), st.html.size());
+    CloseClipboard();
+    if (ok) {
+        st.htmlPresent = true;
+        st.seq = GetClipboardSequenceNumber();
+    }
+    return ok;
+}
+
+// 把当前剪贴板里的 CF_HTML 撤掉：按保存的 CF_DIB+PNG 重建，浏览器恢复只看到位图
+inline bool RemoveClipboardHtmlNow(HWND owner, ClipboardTargetState& st) {
+    bool opened = false;
+    for (int i = 0; i < 5 && !opened; ++i) {
+        opened = OpenClipboard(owner) != FALSE;
+        if (!opened) Sleep(10);
+    }
+    if (!opened) return false;
+    if (GetClipboardOwner() != owner) {
+        CloseClipboard();
+        return false;
+    }
+    EmptyClipboard();
+    bool ok = SetClipboardBytes(CF_DIB, st.dib.data(), st.dib.size());
+    if (UINT pngFmt = RegisterClipboardFormatW(L"PNG")) {
+        ok = SetClipboardBytes(pngFmt, st.png.data(), st.png.size()) && ok;
+    }
+    CloseClipboard();
+    if (ok) {
+        st.htmlPresent = false;
+        std::vector<BYTE>().swap(st.html);
+        st.seq = GetClipboardSequenceNumber();
+        // HTML 撤掉后兼容用的临时 PNG 已无人引用，清掉（不删目录）
+        PurgeClipboardTempFiles(false);
+    }
+    return ok;
+}
+
+// 主程序 WM_TIMER 每 100ms 调一次：剪贴板仍是自己刚放的那份时，按当前前台程序决定
+// CF_HTML 的取/舍；一旦剪贴板被别的程序替换或清空，就停止监视并释放保存的数据。
+inline void UpdateClipboardTargetWatch(HWND owner) {
+    ClipboardTargetState& st = ClipboardTargetStateRef();
+    if (!owner || !IsWindow(owner)) {
+        ResetClipboardTargetState();
+        return;
+    }
+    if (!st.active) {
+        KillTimer(owner, kClipboardWatchTimerId);
+        return;
+    }
+    if (GetClipboardOwner() != owner || GetClipboardSequenceNumber() != st.seq) {
+        ResetClipboardTargetState();
+        KillTimer(owner, kClipboardWatchTimerId);
+        return;
+    }
+    HWND fgWnd = GetForegroundWindow();
+    if (!fgWnd) return;
+    if (fgWnd != st.lastFg) {
+        st.lastFg = fgWnd;
+        st.lastWantHtml = IsOfficeHtmlTarget(ForegroundProcessName());
+    }
+    if (st.lastWantHtml == st.htmlPresent) return;
+    // 失败（例如别的程序正占着剪贴板）则清掉 lastFg，下一拍重试
+    const bool ok = st.lastWantHtml ? AddClipboardHtmlNow(owner, st)
+                                    : RemoveClipboardHtmlNow(owner, st);
+    if (!ok) st.lastFg = nullptr;
 }
 
 // 是否存在非 255 的 alpha 像素（用于决定带透明底的内容复制时是否跳过边框，
@@ -675,18 +883,30 @@ inline bool BitmapHasAlpha(Gdiplus::Bitmap* bmp) {
 // allowHtmlTempFile=true 时才会为 CF_HTML 生成临时 PNG 文件（见 SetClipboardHtmlFormat）
 // fitWidthPx：CF_HTML 里的显示宽度上限（见 SetClipboardHtmlFormat 上面的实测说明），
 //   超过就等比缩小，只影响 Word/邮件里"显示多大"，不影响 CF_DIB/PNG 的原始像素。
+// includeHtml=false：完全不往剪贴板放 "HTML Format"（模式 2，只给 CF_DIB + PNG）。
+// smartMode=1：立刻放 CF_HTML（旧行为）；smartMode<=0（默认）：先只放位图+PNG，
+//   由 ClipboardOwnerWindow 的定时器按前台程序动态补/撤 CF_HTML：
+//   Foxmail/Word/WPS 等切到前台才补，浏览器/其他程序保持没有 HTML。
+// 只有设置了剪贴板拥有者窗口（SetClipboardOwnerWindow，主程序会设）时才启用动态监视；
+// 独立测试/探针程序没有窗口，仍立即放入 HTML（受 includeHtml 控制）。
 inline bool BitmapToClipboard(Gdiplus::Bitmap* bmp, bool allowHtmlTempFile = false,
-                              int fitWidthPx = kWordFitWidthPx) {
+                              int fitWidthPx = kWordFitWidthPx, bool includeHtml = true,
+                              int smartMode = -1) {
     if (!bmp) return false;
+    HWND owner = ClipboardOwnerWindow();
+    if (owner && !IsWindow(owner)) owner = nullptr;
+    const bool smartWatch = owner && includeHtml && smartMode <= 0;
     // 剪贴板可能被输入法、剪贴板历史等程序短暂占用，OpenClipboard 会失败；
     // 这里重试几次，避免整次复制（含临时文件清理）被悄悄跳过
     bool opened = false;
     for (int i = 0; i < 6 && !opened; ++i) {
-        opened = OpenClipboard(nullptr) != FALSE;
+        opened = OpenClipboard(owner) != FALSE;
         if (!opened) Sleep(20);
     }
     if (!opened) return false;
     EmptyClipboard();
+    // 新一次复制开始：上一次的剪贴板监视状态作废
+    ResetClipboardTargetState();
 
     UINT w = bmp->GetWidth();
     UINT h = bmp->GetHeight();
@@ -741,6 +961,9 @@ inline bool BitmapToClipboard(Gdiplus::Bitmap* bmp, bool allowHtmlTempFile = fal
             // GDI+ is BGRA already in memory on little-endian for 32bpp
         }
     }
+    // 动态监视模式需要留住 CF_DIB 原始字节，切回浏览器时用来重建不含 HTML 的剪贴板
+    std::vector<BYTE> dibCopy;
+    if (smartWatch) dibCopy.assign(dst, dst + total);
     bmp->UnlockBits(&data);
     GlobalUnlock(hMem);
     SetClipboardData(CF_DIB, hMem);
@@ -768,13 +991,40 @@ inline bool BitmapToClipboard(Gdiplus::Bitmap* bmp, bool allowHtmlTempFile = fal
         }
     }
 
-    // 额外放一份 "HTML Format"（CF_HTML）：Foxmail 等网页式编辑器插图片只认该格式。
+    // 额外放一份 "HTML Format"（CF_HTML）：Foxmail/Word/WPS 等办公软件插图片需要该格式。
     // 默认把图片以 data URI 内嵌（不落盘）；只有开了「邮件客户端兼容」才额外写临时文件。
+    // smartWatch：复制时先不放，由前台监视定时器在切到 Foxmail/Word/WPS 时补、切回浏览器时撤。
     // 失败不影响 CF_DIB / PNG。
-    if (UINT htmlFmt = RegisterClipboardFormatW(L"HTML Format")) {
-        SetClipboardHtmlFormat(htmlFmt, png, w, h, allowHtmlTempFile, fitWidthPx);
+    bool watchStarted = false;
+    if (includeHtml) {
+        if (UINT htmlFmt = RegisterClipboardFormatW(L"HTML Format")) {
+            if (smartWatch) {
+                ClipboardTargetState& st = ClipboardTargetStateRef();
+                st.active = true;
+                st.htmlPresent = false;
+                st.allowTempFile = allowHtmlTempFile;
+                st.fitWidthPx = fitWidthPx;
+                st.w = w;
+                st.h = h;
+                st.dib = std::move(dibCopy);
+                st.png = png;
+                watchStarted = true;
+            } else {
+                SetClipboardHtmlFormat(htmlFmt, png, w, h, allowHtmlTempFile, fitWidthPx);
+            }
+        }
+    } else {
+        // 不给 HTML 时也顺手清掉之前开兼容留下、已用不到的临时 PNG（不删目录）
+        PurgeClipboardTempFiles(false);
     }
     CloseClipboard();
+    if (watchStarted && owner) {
+        // 剪贴板序号要在 CloseClipboard 之后取（关闭剪贴板也会让序号变化）
+        ClipboardTargetStateRef().seq = GetClipboardSequenceNumber();
+        SetTimer(owner, kClipboardWatchTimerId, 100, nullptr);
+        // 当前前台若是办公/邮件软件（例如截图后焦点还在那里），立刻补上 HTML
+        UpdateClipboardTargetWatch(owner);
+    }
     return true;
 }
 

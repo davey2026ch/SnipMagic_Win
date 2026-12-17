@@ -588,6 +588,9 @@ LRESULT App::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
                 // 无新版本 / 网络异常：静默，不打扰
             }).detach();
+        } else if (wParam == util::kClipboardWatchTimerId) {
+            // 按当前前台程序动态给剪贴板补/撤 CF_HTML（Foxmail/Word/WPS 补，浏览器撤）
+            util::UpdateClipboardTargetWatch(hwnd);
         }
         return 0;
     case WM_APP_UPDATE_FOUND: {
@@ -812,7 +815,9 @@ LRESULT App::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             DestroyWindow(hwnd);
         }
         return 0;
-    case WM_DESTROY:
+    case WM_DESTROY: {
+        util::ResetClipboardTargetState();
+        util::SetClipboardOwnerWindow(nullptr);
         // 先把可能存在的剪贴板临时图片清掉（放在最前面：即使后面退出流程出问题，
         // 也不会把截图内容留在磁盘上）。默认设置下这个目录本来就不存在。
         util::PurgeClipboardTempFiles();
@@ -827,6 +832,7 @@ LRESULT App::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         PostQuitMessage(0);
         return 0;
+    }
     case WM_DPICHANGED: {
         dpi_ = HIWORD(wParam);
         RECT* r = reinterpret_cast<RECT*>(lParam);
@@ -843,6 +849,8 @@ LRESULT App::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
 void App::OnCreate() {
     dpi_ = util::GetDpiForWindowSafe(hwnd_);
+    // 剪贴板前台目标监视：定时器按前台程序动态补/撤 CF_HTML
+    util::SetClipboardOwnerWindow(hwnd_);
     BuildToolbars();
     Canvas::Instance().Create(hwnd_, hi_);
     CompareView::Instance().Create(hwnd_, hi_);
@@ -1646,7 +1654,9 @@ void App::OnCommand(int id) {
     switch (id) {
     case ID_CMD_CAPTURE: StartCapture(); break;
     case ID_CMD_LONG_CAPTURE: StartLongCapture(); break;
-    case ID_CMD_GIF_RECORD: GifRecorder::Instance().Open(hwnd_); break;
+    case ID_CMD_GIF_RECORD:
+        GifRecorder::Instance().Open(hwnd_);
+        break;
     case ID_CMD_MOSAIC: Canvas::Instance().ApplyMosaicToSelection(); break;
     case ID_CMD_EXTRACT:
     case ID_CMD_EXTRACT_VECTOR:
